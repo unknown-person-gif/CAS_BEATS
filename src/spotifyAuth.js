@@ -1,8 +1,10 @@
-
 const CLIENT_ID = import.meta.env.VITE_SPOTIFY_CLIENT_ID;
 
-//const REDIRECT_URI = `${window.location.origin}/callback`;
-const REDIRECT_URI = "https://cas-beats.vercel.app/callback"
+
+// Automatically detects local or deployed website
+const REDIRECT_URI = `${window.location.origin}/callback`;
+
+
 const SCOPES = [
   "streaming",
   "user-read-email",
@@ -37,9 +39,10 @@ async function generateCodeChallenge(verifier) {
     .replace(/=+$/, "");
 }
 
+// SPOTIFY LOGIN
 export async function loginWithSpotify() {
   if (!CLIENT_ID) {
-    throw new Error("Spotify Client ID is missing. Check your .env.local file.");
+    throw new Error("Spotify Client ID is missing. Check your environment variables.");
   }
 
   const verifier = generateRandomString(64);
@@ -63,6 +66,7 @@ export async function loginWithSpotify() {
     `https://accounts.spotify.com/authorize?${params.toString()}`;
 }
 
+// SPOTIFY CALLBACK
 export async function handleSpotifyCallback() {
   const params = new URLSearchParams(window.location.search);
 
@@ -71,6 +75,9 @@ export async function handleSpotifyCallback() {
   const error = params.get("error");
 
   if (error) {
+    sessionStorage.removeItem("spotify_verifier");
+    sessionStorage.removeItem("spotify_state");
+
     throw new Error(`Spotify login failed: ${error}`);
   }
 
@@ -80,27 +87,36 @@ export async function handleSpotifyCallback() {
   const verifier = sessionStorage.getItem("spotify_verifier");
 
   if (!savedState || returnedState !== savedState || !verifier) {
-    throw new Error("Spotify security verification failed. Please log in again.");
+    throw new Error(
+      "Spotify security verification failed. Please log in again."
+    );
   }
 
-  const response = await fetch("https://accounts.spotify.com/api/token", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({
-      client_id: CLIENT_ID,
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: REDIRECT_URI,
-      code_verifier: verifier,
-    }),
-  });
+  const response = await fetch(
+    "https://accounts.spotify.com/api/token",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        client_id: CLIENT_ID,
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: REDIRECT_URI,
+        code_verifier: verifier,
+      }),
+    }
+  );
 
   const data = await response.json();
 
   if (!response.ok) {
-    throw new Error(data.error_description || "Could not connect to Spotify.");
+    throw new Error(
+      data.error_description ||
+      data.error ||
+      "Could not connect to Spotify."
+    );
   }
 
   sessionStorage.removeItem("spotify_verifier");
@@ -111,20 +127,25 @@ export async function handleSpotifyCallback() {
   return data;
 }
 
+// SPOTIFY PROFILE
 export async function getSpotifyProfile(accessToken) {
-  const response = await fetch("https://api.spotify.com/v1/me", {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  const response = await fetch(
+    "https://api.spotify.com/v1/me",
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
 
   if (!response.ok) {
     throw new Error("Could not load Spotify profile.");
   }
 
-  return await response.json();
+  return response.json();
 }
 
+// SPOTIFY PLAYLISTS
 export async function getSpotifyPlaylists(accessToken) {
   const response = await fetch(
     "https://api.spotify.com/v1/me/playlists?limit=50",
@@ -137,6 +158,7 @@ export async function getSpotifyPlaylists(accessToken) {
 
   if (!response.ok) {
     const error = await response.json();
+
     throw new Error(
       error.error?.message || "Could not load Spotify playlists."
     );
@@ -147,8 +169,13 @@ export async function getSpotifyPlaylists(accessToken) {
   return data.items || [];
 }
 
-// Common Spotify API request helper
-async function spotifyPlaybackRequest(accessToken, endpoint, method = "PUT", body) {
+// COMMON PLAYBACK REQUEST
+async function spotifyPlaybackRequest(
+  accessToken,
+  endpoint,
+  method = "PUT",
+  body
+) {
   const response = await fetch(
     `https://api.spotify.com/v1/me/player/${endpoint}`,
     {
@@ -162,19 +189,17 @@ async function spotifyPlaybackRequest(accessToken, endpoint, method = "PUT", bod
   );
 
   if (!response.ok) {
-    if (response.status === 204) return;
-
     let message = "Spotify playback command failed.";
 
     try {
       const error = await response.json();
       message = error.error?.message || message;
     } catch {
-      // Keep the default error message.
+      // Keep default error.
     }
 
     if (response.status === 404) {
-      message = "No active Spotify playback device found. Start Spotify first.";
+      message = "No active Spotify playback device found.";
     }
 
     if (response.status === 401) {
@@ -199,12 +224,12 @@ export async function spotifyPause(accessToken) {
   return spotifyPlaybackRequest(accessToken, "pause", "PUT");
 }
 
-// NEXT TRACK
+// NEXT
 export async function spotifyNext(accessToken) {
   return spotifyPlaybackRequest(accessToken, "next", "POST");
 }
 
-// PREVIOUS TRACK
+// PREVIOUS
 export async function spotifyPrevious(accessToken) {
   return spotifyPlaybackRequest(accessToken, "previous", "POST");
 }
@@ -222,11 +247,14 @@ export async function spotifySetVolume(accessToken, volume) {
 
 // CURRENT PLAYBACK STATE
 export async function getSpotifyPlaybackState(accessToken) {
-  const response = await fetch("https://api.spotify.com/v1/me/player", {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  const response = await fetch(
+    "https://api.spotify.com/v1/me/player",
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
 
   if (response.status === 204) return null;
 
@@ -234,12 +262,15 @@ export async function getSpotifyPlaybackState(accessToken) {
     throw new Error("Could not get Spotify playback state.");
   }
 
-  return await response.json();
+  return response.json();
 }
 
-
-// TRANSFER SPOTIFY PLAYBACK TO CAS_BEATS
+// TRANSFER PLAYBACK TO CAS_BEATS
 export async function spotifyTransferPlayback(accessToken, deviceId) {
+  if (!deviceId) {
+    throw new Error("Spotify player device is not ready.");
+  }
+
   const response = await fetch(
     "https://api.spotify.com/v1/me/player",
     {
@@ -260,12 +291,20 @@ export async function spotifyTransferPlayback(accessToken, deviceId) {
   }
 }
 
-// PLAY A SPOTIFY PLAYLIST INSIDE CAS_BEATS
+// PLAY SPOTIFY PLAYLIST
 export async function spotifyPlayPlaylist(
   accessToken,
   playlistUri,
   deviceId
 ) {
+  if (!deviceId) {
+    throw new Error("Spotify player device is not ready.");
+  }
+
+  if (!playlistUri) {
+    throw new Error("Playlist URI is missing.");
+  }
+
   const response = await fetch(
     `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
     {
@@ -287,7 +326,7 @@ export async function spotifyPlayPlaylist(
       const error = await response.json();
       message = error.error?.message || message;
     } catch {
-      // Keep default message.
+      // Keep default error.
     }
 
     throw new Error(message);

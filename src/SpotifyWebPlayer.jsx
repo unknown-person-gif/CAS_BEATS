@@ -1,112 +1,196 @@
 import { useEffect, useRef, useState } from "react";
 
+let spotifySDKPromise = null;
+
+// Load Spotify SDK only once
+function loadSpotifySDK() {
+  if (window.Spotify) {
+    return Promise.resolve(window.Spotify);
+  }
+
+  if (spotifySDKPromise) {
+    return spotifySDKPromise;
+  }
+
+  spotifySDKPromise = new Promise((resolve, reject) => {
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      if (window.Spotify) {
+        resolve(window.Spotify);
+      } else {
+        reject(new Error("Spotify SDK could not initialize."));
+      }
+    };
+
+    let script = document.querySelector(
+      'script[src="https://sdk.scdn.co/spotify-player.js"]'
+    );
+
+    if (!script) {
+      script = document.createElement("script");
+      script.src = "https://sdk.scdn.co/spotify-player.js";
+      script.async = true;
+      document.body.appendChild(script);
+    }
+
+    script.onerror = () => {
+      spotifySDKPromise = null;
+      reject(new Error("Could not load Spotify Player SDK."));
+    };
+  });
+
+  return spotifySDKPromise;
+}
+
 function SpotifyWebPlayer({
   token,
   onReady,
   onStateChange,
-  onStatus
+  onStatus,
 }) {
   const playerRef = useRef(null);
+
+  const callbacksRef = useRef({
+    onReady,
+    onStateChange,
+    onStatus,
+  });
 
   const [deviceId, setDeviceId] = useState(null);
   const [connected, setConnected] = useState(false);
 
+  // Keep callbacks up to date without restarting the player
   useEffect(() => {
-    if (!token) return;
+    callbacksRef.current = {
+      onReady,
+      onStateChange,
+      onStatus,
+    };
+  }, [onReady, onStateChange, onStatus]);
+
+  useEffect(() => {
+    if (!token) {
+      setDeviceId(null);
+      setConnected(false);
+      return;
+    }
 
     let cancelled = false;
     let player = null;
 
-    const initializePlayer = () => {
-      if (cancelled || !window.Spotify) return;
+    setDeviceId(null);
+    setConnected(false);
 
-      if (playerRef.current) return;
+    const initializePlayer = async () => {
+      try {
+        const Spotify = await loadSpotifySDK();
 
-      player = new window.Spotify.Player({
-        name: "CAS_BEATS",
-        volume: 0.7,
-
-        getOAuthToken: callback => {
-          callback(token);
-        }
-      });
-
-      playerRef.current = player;
-
-      player.addListener("ready", ({ device_id }) => {
         if (cancelled) return;
 
-        setDeviceId(device_id);
-        setConnected(true);
+        player = new Spotify.Player({
+          name: "CAS_BEATS",
 
-        onReady?.(device_id);
-        onStatus?.("CAS_BEATS Spotify Player is ready!");
-      });
+          volume: 0.7,
 
-      player.addListener("not_ready", () => {
+          getOAuthToken: (callback) => {
+            callback(token);
+          },
+        });
+
+        playerRef.current = player;
+
+        player.addListener("ready", ({ device_id }) => {
+          if (cancelled) return;
+
+          setDeviceId(device_id);
+          setConnected(true);
+
+          callbacksRef.current.onReady?.(device_id);
+
+          callbacksRef.current.onStatus?.(
+            "CAS_BEATS Spotify Player is ready!"
+          );
+        });
+
+        player.addListener("not_ready", () => {
+          if (cancelled) return;
+
+          setConnected(false);
+          setDeviceId(null);
+
+          callbacksRef.current.onStatus?.(
+            "Spotify player disconnected."
+          );
+        });
+
+        player.addListener("player_state_changed", (state) => {
+          if (cancelled) return;
+
+          callbacksRef.current.onStateChange?.(state);
+        });
+
+        player.addListener("initialization_error", ({ message }) => {
+          if (cancelled) return;
+
+          callbacksRef.current.onStatus?.(
+            `Player error: ${message}`
+          );
+        });
+
+        player.addListener("authentication_error", ({ message }) => {
+          if (cancelled) return;
+
+          callbacksRef.current.onStatus?.(
+            `Authentication error: ${message}`
+          );
+        });
+
+        player.addListener("account_error", ({ message }) => {
+          if (cancelled) return;
+
+          callbacksRef.current.onStatus?.(
+            `Account error: ${message}`
+          );
+        });
+
+        player.addListener("playback_error", ({ message }) => {
+          if (cancelled) return;
+
+          callbacksRef.current.onStatus?.(
+            `Playback error: ${message}`
+          );
+        });
+
+        player.addListener("autoplay_failed", () => {
+          if (cancelled) return;
+
+          callbacksRef.current.onStatus?.(
+            "Please activate the player using its button."
+          );
+        });
+
+        const success = await player.connect();
+
         if (cancelled) return;
 
-        setConnected(false);
-        onStatus?.("Spotify player disconnected.");
-      });
-
-      player.addListener("player_state_changed", state => {
-        if (!cancelled) {
-          onStateChange?.(state);
-        }
-      });
-
-      player.addListener("initialization_error", ({ message }) => {
-        onStatus?.(`Player error: ${message}`);
-      });
-
-      player.addListener("authentication_error", ({ message }) => {
-        onStatus?.(`Authentication error: ${message}`);
-      });
-
-      player.addListener("account_error", ({ message }) => {
-        onStatus?.(`Account error: ${message}`);
-      });
-
-      player.addListener("playback_error", ({ message }) => {
-        onStatus?.(`Playback error: ${message}`);
-      });
-
-      player.addListener("autoplay_failed", () => {
-        onStatus?.("Please activate the player using its button.");
-      });
-
-      player.connect().then(success => {
         if (success) {
-          onStatus?.("Connecting CAS_BEATS to Spotify...");
+          callbacksRef.current.onStatus?.(
+            "Connecting CAS_BEATS to Spotify..."
+          );
         } else {
-          onStatus?.("Could not connect the Spotify player.");
+          callbacksRef.current.onStatus?.(
+            "Could not connect the Spotify player."
+          );
         }
-      });
+      } catch (error) {
+        if (cancelled) return;
+
+        callbacksRef.current.onStatus?.(
+          error.message || "Spotify player initialization failed."
+        );
+      }
     };
 
-    if (window.Spotify) {
-      initializePlayer();
-    } else {
-      window.onSpotifyWebPlaybackSDKReady = initializePlayer;
-
-      const existingScript = document.querySelector(
-        'script[src="https://sdk.scdn.co/spotify-player.js"]'
-      );
-
-      if (!existingScript) {
-        const script = document.createElement("script");
-
-        script.src = "https://sdk.scdn.co/spotify-player.js";
-        script.async = true;
-
-        script.onerror = () => {
-          onStatus?.("Could not load Spotify Player SDK.");
-        };
-
-        document.body.appendChild(script);
-      }
-    }
+    initializePlayer();
 
     return () => {
       cancelled = true;
@@ -115,20 +199,26 @@ function SpotifyWebPlayer({
         player.disconnect();
       }
 
-      playerRef.current = null;
-      setDeviceId(null);
-      setConnected(false);
+      if (playerRef.current === player) {
+        playerRef.current = null;
+      }
     };
   }, [token]);
 
+  // Activate player after a user click
   const activatePlayer = async () => {
     if (!playerRef.current) return;
 
     try {
       await playerRef.current.activateElement();
-      onStatus?.("CAS_BEATS player activated!");
+
+      callbacksRef.current.onStatus?.(
+        "CAS_BEATS player activated!"
+      );
     } catch (error) {
-      onStatus?.(error.message);
+      callbacksRef.current.onStatus?.(
+        error.message || "Could not activate Spotify player."
+      );
     }
   };
 
@@ -136,7 +226,6 @@ function SpotifyWebPlayer({
 
   return (
     <div className="spotify-web-player">
-
       <div>
         <strong>CAS_BEATS Player</strong>
 
@@ -148,6 +237,7 @@ function SpotifyWebPlayer({
       </div>
 
       <button
+        type="button"
         onClick={activatePlayer}
         disabled={!connected}
       >
@@ -157,7 +247,6 @@ function SpotifyWebPlayer({
       {deviceId && (
         <span>Player ready ✓</span>
       )}
-
     </div>
   );
 }

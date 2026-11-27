@@ -1,14 +1,14 @@
-
 import { useEffect, useRef, useState } from "react";
+
 import {
   FilesetResolver,
-  GestureRecognizer
+  GestureRecognizer,
 } from "@mediapipe/tasks-vision";
 
 export default function GestureControl({
   onAction,
   onVolumeChange,
-  onClose
+  onClose,
 }) {
   const videoRef = useRef(null);
   const recognizerRef = useRef(null);
@@ -17,6 +17,7 @@ export default function GestureControl({
 
   const lastActionRef = useRef({});
   const lastVolumeRef = useRef(-1);
+  const lastDetectedRef = useRef("");
 
   const onActionRef = useRef(onAction);
   const onVolumeChangeRef = useRef(onVolumeChange);
@@ -24,7 +25,7 @@ export default function GestureControl({
   const [status, setStatus] = useState("Initializing AI...");
   const [detected, setDetected] = useState("No gesture detected");
 
-  // Keep callback references updated without restarting the camera.
+  // Keep callbacks updated without restarting the camera.
   useEffect(() => {
     onActionRef.current = onAction;
     onVolumeChangeRef.current = onVolumeChange;
@@ -33,25 +34,37 @@ export default function GestureControl({
   useEffect(() => {
     let active = true;
 
+    function updateDetected(message) {
+      if (lastDetectedRef.current !== message) {
+        lastDetectedRef.current = message;
+        setDetected(message);
+      }
+    }
+
     async function initialize() {
+      let stream = null;
+      let recognizer = null;
+
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error("Camera access is not supported in this browser.");
+          throw new Error(
+            "Camera access is not supported. Please use HTTPS or localhost."
+          );
         }
 
         setStatus("Requesting camera permission...");
 
-        const stream = await navigator.mediaDevices.getUserMedia({
+        stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: "user",
             width: { ideal: 640 },
-            height: { ideal: 480 }
+            height: { ideal: 480 },
           },
-          audio: false
+          audio: false,
         });
 
         if (!active) {
-          stream.getTracks().forEach(track => track.stop());
+          stream.getTracks().forEach((track) => track.stop());
           return;
         }
 
@@ -64,6 +77,7 @@ export default function GestureControl({
         }
 
         video.srcObject = stream;
+
         await video.play();
 
         if (!active) return;
@@ -74,21 +88,41 @@ export default function GestureControl({
           "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
         );
 
-        const recognizer = await GestureRecognizer.createFromOptions(
-          vision,
-          {
-            baseOptions: {
-              modelAssetPath:
-                "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
-              delegate: "GPU"
-            },
-            runningMode: "VIDEO",
-            numHands: 2,
-            minHandDetectionConfidence: 0.6,
-            minHandPresenceConfidence: 0.6,
-            minTrackingConfidence: 0.6
-          }
-        );
+        const modelOptions = {
+          baseOptions: {
+            modelAssetPath:
+              "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
+          },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.6,
+          minHandPresenceConfidence: 0.6,
+          minTrackingConfidence: 0.6,
+        };
+
+        // Try GPU first, then fall back to CPU.
+        try {
+          recognizer = await GestureRecognizer.createFromOptions(
+            vision,
+            {
+              ...modelOptions,
+              baseOptions: {
+                ...modelOptions.baseOptions,
+                delegate: "GPU",
+              },
+            }
+          );
+        } catch (gpuError) {
+          console.warn(
+            "GPU initialization failed. Trying CPU.",
+            gpuError
+          );
+
+          recognizer = await GestureRecognizer.createFromOptions(
+            vision,
+            modelOptions
+          );
+        }
 
         if (!active) {
           recognizer.close();
@@ -103,15 +137,31 @@ export default function GestureControl({
       } catch (error) {
         console.error("Gesture initialization error:", error);
 
-        setStatus(
-          error.name === "NotAllowedError"
-            ? "Camera permission denied. Please allow camera access."
-            : "Camera or AI initialization failed."
-        );
+        if (recognizer && recognizer !== recognizerRef.current) {
+          recognizer.close();
+        }
+
+        if (!active) return;
+
+        let message = error.message || "Camera or AI initialization failed.";
+
+        if (error.name === "NotAllowedError") {
+          message = "Camera permission denied. Please allow camera access.";
+        } else if (error.name === "NotFoundError") {
+          message = "No camera was found on this device.";
+        } else if (error.name === "NotReadableError") {
+          message = "Camera is already being used by another application.";
+        }
+
+        setStatus(message);
 
         if (streamRef.current) {
-          streamRef.current.getTracks().forEach(track => track.stop());
+          streamRef.current.getTracks().forEach((track) => track.stop());
           streamRef.current = null;
+        }
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = null;
         }
       }
     }
@@ -133,51 +183,25 @@ export default function GestureControl({
             performance.now()
           );
 
-          const hands = result.gestures || [];
+          const gestures = result.gestures || [];
           const landmarks = result.landmarks || [];
 
-          // ONE-HAND GESTURE CONTROLS
-          if (hands.length > 0) {
-            const gesture = hands[0][0]?.categoryName;
-
-            if (gesture) {
-              setDetected(gesture);
-
-              const actions = {
-                Open_Palm: "play",
-                Closed_Fist: "pause",
-                Thumb_Up: "volumeUp",
-                Thumb_Down: "volumeDown",
-                Victory: "next",
-                Pointing_Up: "previous",
-                ILoveYou: "stop"
-              };
-
-              const action = actions[gesture];
-
-              if (action) {
-                const now = Date.now();
-                const last =
-                  lastActionRef.current[action] || 0;
-
-                if (now - last > 1200) {
-                  lastActionRef.current[action] = now;
-                  onActionRef.current?.(action);
-                }
-              }
-            }
-          } else {
-            setDetected("No hand detected");
-          }
-
+          // =================================
           // TWO-HAND VOLUME CONTROL
+          // =================================
+
+          // Prioritize two hands so that one-hand
+          // commands cannot accidentally trigger.
           if (landmarks.length >= 2) {
-            const firstHand = landmarks[0][0];
-            const secondHand = landmarks[1][0];
+            const firstHand = landmarks[0];
+            const secondHand = landmarks[1];
+
+            const firstWrist = firstHand[0];
+            const secondWrist = secondHand[0];
 
             const distance = Math.hypot(
-              firstHand.x - secondHand.x,
-              firstHand.y - secondHand.y
+              firstWrist.x - secondWrist.x,
+              firstWrist.y - secondWrist.y
             );
 
             const newVolume = Math.max(
@@ -192,17 +216,69 @@ export default function GestureControl({
               Math.abs(newVolume - lastVolumeRef.current) >= 3
             ) {
               lastVolumeRef.current = newVolume;
+
               onVolumeChangeRef.current?.(newVolume);
             }
 
-            setDetected("Two hands detected — Volume control");
+            updateDetected(
+              "Two hands detected — Volume control"
+            );
+          }
+
+          // =================================
+          // ONE-HAND GESTURE CONTROL
+          // =================================
+
+          else if (landmarks.length === 1) {
+            const gesture = gestures[0]?.[0]?.categoryName;
+
+            if (gesture) {
+              updateDetected(gesture);
+
+              const actions = {
+                Open_Palm: "play",
+                Closed_Fist: "pause",
+                Thumb_Up: "volumeUp",
+                Thumb_Down: "volumeDown",
+                Victory: "next",
+                Pointing_Up: "previous",
+                ILoveYou: "stop",
+              };
+
+              const action = actions[gesture];
+
+              if (action) {
+                const now = Date.now();
+
+                const last =
+                  lastActionRef.current[action] || 0;
+
+                if (now - last >= 1500) {
+                  lastActionRef.current[action] = now;
+
+                  onActionRef.current?.(action);
+                }
+              }
+            } else {
+              updateDetected("Hand detected — Show a clear gesture");
+            }
+          }
+
+          // =================================
+          // NO HAND DETECTED
+          // =================================
+
+          else {
+            updateDetected("No hand detected");
           }
         } catch (error) {
           console.error("Gesture detection error:", error);
         }
       }
 
-      animationRef.current = requestAnimationFrame(detectHands);
+      if (active) {
+        animationRef.current = requestAnimationFrame(detectHands);
+      }
     }
 
     initialize();
@@ -212,10 +288,11 @@ export default function GestureControl({
 
       if (animationRef.current) {
         cancelAnimationFrame(animationRef.current);
+        animationRef.current = null;
       }
 
       if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop());
+        streamRef.current.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
       }
 
@@ -225,6 +302,7 @@ export default function GestureControl({
       }
 
       if (videoRef.current) {
+        videoRef.current.pause();
         videoRef.current.srcObject = null;
       }
     };
@@ -240,7 +318,13 @@ export default function GestureControl({
             <p>Hand Gesture Recognition</p>
           </div>
 
-          <button onClick={onClose}>✕</button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close gesture controls"
+          >
+            ✕
+          </button>
         </div>
 
         <div className="camera-container">
@@ -278,6 +362,7 @@ export default function GestureControl({
         </div>
 
         <button
+          type="button"
           className="close-camera"
           onClick={onClose}
         >
